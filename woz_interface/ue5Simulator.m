@@ -13,6 +13,7 @@ else
 end
 system(stopCmd);
 if strcmp(action,'start')
+    if ~exist(fullfile(here,'logs'),'dir'), mkdir(fullfile(here,'logs')); end   % logs/ is git-ignored
     logf = fullfile(here,'logs','ue5_simulator.log');
     if ispc
         system(sprintf('start "ue5sim" /B python "%s" %d > "%s" 2>&1', py, port, logf));
