@@ -119,7 +119,10 @@ classdef WozGuiController < handle
             a.CurrentstateGreetingLabel.Text = 'Current state: -';
             a.CurrentdialogueTextArea.Value = {'Shows what the avatar is saying'};
             a.DialoguelogTextArea.Value = {'Shows the whole log'};
-            if obj.Cfg.UE5Port <= 0
+            if strcmp(obj.Cfg.Backend, 'matstreamer')
+                a.OSCNotconnectedLabel.Text = sprintf('MatStreamer: not connected  %s:%d  %s', ...
+                    obj.Cfg.MSHost, obj.Cfg.MSPort, obj.Cfg.Character);
+            elseif obj.Cfg.UE5Port <= 0
                 a.OSCNotconnectedLabel.Text = 'UE5: off (local audio)';
             else
                 a.OSCNotconnectedLabel.Text = sprintf('UE5: not connected  %s:%d', obj.Cfg.UE5Host, obj.Cfg.UE5Port);

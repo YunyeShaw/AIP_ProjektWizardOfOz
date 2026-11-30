@@ -15,6 +15,7 @@ classdef WozEngine < handle
 %            note(text) handleKey(key) connect() close()
 %
 %   TCP protocol to UE5 (one JSON object per line) is documented in README.md.
+%   Backend ('matstreamer'): OSC commands over UDP to the school's mat_streamer, see README.md.
 
     properties (SetAccess = private)
         T                    % dialogue tree (dialogueTree.m)
@@ -48,6 +49,11 @@ classdef WozEngine < handle
         closed  = false
         localAudio
         ueDriven
+        msMode  = false         % Backend 'matstreamer'
+        msUdp   = []            % UDP sender struct(kind,h), see openUdp
+        msHttpOK = false        % last GET /state answered
+        msAssets = {}           % file_ids reported by /state (empty = unknown)
+        gmap                    % gesture name -> struct(channel,file_id)
     end
 
     methods (Static)
@@ -63,12 +69,40 @@ classdef WozEngine < handle
             p.addParameter('DoneTimeout', 2.0);
             p.addParameter('UseTTS',     true);
             p.addParameter('ParticipantID', '');
+            % MatStreamer backend (school runtime: OSC commands over UDP, state over HTTP)
+            p.addParameter('Backend',    'tcp');        % 'tcp' = own JSON protocol, 'matstreamer'
+            p.addParameter('MSHost',     '127.0.0.1');
+            p.addParameter('MSPort',     9001);         % OSC command port of mat_streamer
+            p.addParameter('MSHttpPort', 9090);         % HTTP state server of mat_streamer
+            p.addParameter('Character',  'Taro');       % character name from config.json
+            p.addParameter('GestureMapFile', '');       % JSON: gesture -> channel + file_id
+            p.addParameter('Echo',       true);         % print every OSC command in the Command Window
+            p.addParameter('TalkFace',   '');           % face asset looped while the waiter speaks ('' = off)
             p.parse(varargin{:});
             cfg = p.Results;
+            cfg.Backend = validatestring(cfg.Backend, {'tcp','matstreamer'});
+            if strcmp(cfg.Backend,'matstreamer')
+                cfg.UE5Port = 0;                         % the TCP link is not used
+                cfg.AudioOutput = 'matlab';              % MatStreamer sends animation only, no sound
+            end
             if isempty(cfg.AudioOutput)
                 if cfg.UE5Port > 0, cfg.AudioOutput = 'ue5'; else, cfg.AudioOutput = 'matlab'; end
             end
             cfg.AudioOutput = validatestring(cfg.AudioOutput, {'matlab','ue5','both'});
+        end
+
+        function M = defaultGestureMap()
+            %DEFAULTGESTUREMAP gesture name -> MatStreamer channel and file_id.
+            %   file_id is the .mat file name (without extension) in data/body or data/face.
+            %   Guess: file_id = gesture name. Override with the 'GestureMapFile' option (JSON):
+            %   {"nod":{"channel":"body","file_id":"M_Nod"}, "idle":{"channel":"body","file_id":""}}
+            %   An empty file_id means "stop that channel" (used for idle).
+            G = WozEngine.gestureList();
+            M = containers.Map('KeyType','char','ValueType','any');
+            for k = 1:numel(G)
+                M(G(k).name) = struct('channel','body','file_id',G(k).name);
+            end
+            M('idle') = struct('channel','body','file_id','');
         end
 
         function G = gestureList()
@@ -86,6 +120,9 @@ classdef WozEngine < handle
             obj.cfg = cfg;
             obj.localAudio = any(strcmp(cfg.AudioOutput, {'matlab','both'}));
             obj.ueDriven   = any(strcmp(cfg.AudioOutput, {'ue5','both'})) && cfg.UE5Port > 0;
+            obj.msMode     = strcmp(cfg.Backend, 'matstreamer');
+            obj.gmap       = WozEngine.defaultGestureMap();
+            if ~isempty(cfg.GestureMapFile), obj.loadGestureMap(cfg.GestureMapFile); end
             obj.T = dialogueTree();
             obj.G = WozEngine.gestureList();
             obj.state = obj.T.start;
@@ -110,10 +147,15 @@ classdef WozEngine < handle
 
         function begin(obj)
             %BEGIN Call once after the On* callbacks are set.
-            obj.logEvent('session','start',sprintf('audio=%s ue5=%s:%d', ...
-                obj.cfg.AudioOutput,obj.cfg.UE5Host,obj.cfg.UE5Port),{});
+            if obj.msMode
+                obj.logEvent('session','start',sprintf('audio=%s matstreamer=%s:%d http=%d char=%s', ...
+                    obj.cfg.AudioOutput,obj.cfg.MSHost,obj.cfg.MSPort,obj.cfg.MSHttpPort,obj.cfg.Character),{});
+            else
+                obj.logEvent('session','start',sprintf('audio=%s ue5=%s:%d', ...
+                    obj.cfg.AudioOutput,obj.cfg.UE5Host,obj.cfg.UE5Port),{});
+            end
             obj.OnState(obj);
-            if obj.cfg.UE5Port > 0, obj.connect(); else, obj.OnLink(obj); end
+            if obj.msMode || obj.cfg.UE5Port > 0, obj.connect(); else, obj.OnLink(obj); end
         end
 
         function close(obj)
@@ -122,6 +164,8 @@ classdef WozEngine < handle
             obj.logEvent(obj.state,'session','end',{});
             if ~isempty(obj.conn), try, configureCallback(obj.conn,'off'); catch, end, end %#ok<*NOCOMMA>
             obj.conn = [];
+            if ~isempty(obj.msUdp) && strcmp(obj.msUdp.kind,'java'), try, obj.msUdp.h.close(); catch, end, end
+            obj.msUdp = [];
             obj.closed = true;
         end
 
@@ -135,7 +179,18 @@ classdef WozEngine < handle
 
         function [txt, rgb] = linkStatus(obj)
             c = obj.cfg;
-            if c.UE5Port <= 0
+            if obj.msMode
+                where = sprintf('%s:%d  %s', c.MSHost, c.MSPort, c.Character);
+                if isempty(obj.msUdp)
+                    txt = ['MatStreamer: not connected  ' where]; rgb = [.8 0 0];
+                elseif obj.ueOK
+                    txt = ['MatStreamer: ready  ' where]; rgb = [0 .55 0];
+                elseif obj.msHttpOK
+                    txt = ['MatStreamer: loading assets  ' where]; rgb = [.85 .45 0];
+                else
+                    txt = ['MatStreamer: no HTTP reply  ' where]; rgb = [.85 .45 0];
+                end
+            elseif c.UE5Port <= 0
                 txt = 'UE5: off (local audio)'; rgb = [.4 .4 .4];
             elseif isempty(obj.conn)
                 txt = sprintf('UE5: not connected  %s:%d',c.UE5Host,c.UE5Port); rgb = [.8 0 0];
@@ -195,6 +250,7 @@ classdef WozEngine < handle
         end
 
         function gesture(obj, name)
+            if obj.msMode, obj.msGesture(name); return; end
             sq = obj.sendUE5(struct('event','gesture','name',name));
             obj.logEvent(obj.state,'gesture',name,{},sq);
         end
@@ -225,6 +281,7 @@ classdef WozEngine < handle
 
         % ---------- UE5 link ----------
         function connect(obj)
+            if obj.msMode, obj.msConnect(); return; end
             if obj.cfg.UE5Port <= 0, return; end
             if ~isempty(obj.conn), try, configureCallback(obj.conn,'off'); catch, end, end
             obj.conn = []; obj.ueOK = false;
@@ -270,8 +327,10 @@ classdef WozEngine < handle
         end
 
         function playNext(obj)
-            if isempty(obj.queue) || obj.closed, return; end
+            if obj.closed, return; end
+            if isempty(obj.queue), obj.msTalk(false); return; end   % queue finished: mouth closed
             id = obj.queue{1}; obj.queue(1) = [];
+            obj.msTalk(true);
             txt = '';
             if isKey(obj.T.clips,id), txt = obj.T.clips(id); end
             obj.OnSaying(sprintf('[%s]  %s', id, txt));
@@ -316,7 +375,7 @@ classdef WozEngine < handle
         end
 
         function onLocalDone(obj)
-            if ~isempty(obj.queue), obj.playNext(); end
+            obj.playNext();          % next clip, or (queue empty) close the mouth
         end
 
         function d = clipDuration(obj, id, txt)
@@ -370,7 +429,107 @@ classdef WozEngine < handle
                 obj.pending = obj.pending(strcmp({obj.pending.clip},'__ping__'));
                 obj.sendUE5(struct('event','stop'));
             end
+            if obj.msMode
+                if logIt   % Stop button: everything of this character
+                    obj.msSend(sprintf('/stop,%s', obj.cfg.Character));
+                else       % new reply / undo: only end the talking face
+                    obj.msTalk(false);
+                end
+            end
             if logIt, obj.logEvent(obj.state,'stop','',{}); end
+        end
+
+        % ---------- MatStreamer link (OSC commands over UDP, state over HTTP) ----------
+        function msConnect(obj)
+            c = obj.cfg;
+            obj.ueOK = false; obj.msHttpOK = false;
+            try
+                % sender: udpport (Instrument Control Toolbox) > Java socket > nc (macOS/Linux)
+                if isempty(obj.msUdp), obj.msUdp = WozEngine.openUdp(); end
+                obj.logEvent(obj.state,'ms_connect',sprintf('udp(%s) -> %s:%d',obj.msUdp.kind,c.MSHost,c.MSPort),{});
+            catch err
+                obj.msUdp = [];
+                obj.logEvent(obj.state,'ms_connect',['failed: ' err.message],{});
+                obj.OnLink(obj); return
+            end
+            try
+                url = sprintf('http://%s:%d/state', c.MSHost, c.MSHttpPort);
+                s = webread(url, weboptions('Timeout',1.5,'ContentType','json'));
+                obj.msHttpOK = true;
+                obj.msAssets = {};
+                if isfield(s,'assets') && ~isempty(s.assets)
+                    obj.msAssets = arrayfun(@(a) a.file_id, s.assets, 'UniformOutput', false);
+                end
+                ready = isfield(s,'preloadComplete') && s.preloadComplete;
+                osc   = isfield(s,'oscConnected') && s.oscConnected;
+                obj.ueOK = ready && osc;
+                obj.logEvent(obj.state,'ms_state',sprintf('osc=%d preload=%d assets=%d', ...
+                    osc, ready, numel(obj.msAssets)),{});
+            catch err
+                obj.logEvent(obj.state,'ms_state',['no reply: ' err.message],{});
+            end
+            obj.OnLink(obj);
+        end
+
+        function ok = msSend(obj, cmd)
+            %MSSEND One OSC command as plain CSV text (mat_streamer accepts it, see api-detail).
+            ok = false;
+            if isempty(obj.msUdp), return; end
+            try
+                WozEngine.sendUdp(obj.msUdp, cmd, obj.cfg.MSHost, obj.cfg.MSPort);
+                ok = true;
+                if obj.cfg.Echo
+                    fprintf('[OSC -> %s:%d]  %s\n', obj.cfg.MSHost, obj.cfg.MSPort, cmd);
+                end
+            catch err
+                obj.logEvent(obj.state,'ms_send_failed',err.message,{});
+            end
+        end
+
+        function msGesture(obj, name)
+            c = obj.cfg;
+            if ~isKey(obj.gmap, name)
+                obj.logEvent(obj.state,'gesture_unmapped',name,{}); return
+            end
+            m = obj.gmap(name);
+            if isempty(m.file_id)
+                cmd = sprintf('/stop,%s,%s', c.Character, m.channel);
+            else
+                cmd = sprintf('/play,%s,%s,%s,0,0,0', c.Character, m.channel, m.file_id);
+                if ~isempty(obj.msAssets) && ~any(strcmp(obj.msAssets, m.file_id))
+                    obj.logEvent(obj.state,'ms_unknown_asset',m.file_id,{});
+                end
+            end
+            obj.seq = obj.seq + 1;
+            ok = obj.msSend(cmd);
+            if ~ok, cmd = ['(not sent) ' cmd]; end
+            obj.logEvent(obj.state,'gesture',[name ' ' cmd],{},obj.seq);
+        end
+
+        function msTalk(obj, on)
+            %MSTALK Loop the TalkFace asset while the waiter speaks (optional).
+            c = obj.cfg;
+            if ~obj.msMode || isempty(c.TalkFace), return; end
+            if on
+                obj.msSend(sprintf('/play,%s,face,%s,0,0,1', c.Character, c.TalkFace));
+            else
+                obj.msSend(sprintf('/stop,%s,face', c.Character));
+            end
+        end
+
+        function loadGestureMap(obj, file)
+            try
+                J = jsondecode(fileread(file));
+                names = fieldnames(J);
+                for i = 1:numel(names)
+                    e = J.(names{i});
+                    ch = 'body'; if isfield(e,'channel'), ch = e.channel; end
+                    fid = ''; if isfield(e,'file_id'), fid = e.file_id; end
+                    obj.gmap(names{i}) = struct('channel',ch,'file_id',fid);
+                end
+            catch err
+                warning('WozEngine:gestureMap','Could not read %s: %s', file, err.message);
+            end
         end
 
         % ---------- TCP link to UE5 ----------
@@ -441,6 +600,31 @@ classdef WozEngine < handle
     end
 
     methods (Static, Access = private)
+        function u = openUdp()
+            if exist('udpport','file') == 2 || exist('udpport','builtin') == 5
+                try, u = struct('kind','udpport','h',udpport('datagram','IPV4')); return, catch, end %#ok<*NOCOMMA>
+            end
+            if usejava('jvm')
+                u = struct('kind','java','h',java.net.DatagramSocket()); return
+            end
+            if ispc, error('WozEngine:udp','No UDP sender available (needs Instrument Control Toolbox or Java).'); end
+            u = struct('kind','nc','h',[]);      % macOS/Linux: pipe to nc
+        end
+
+        function sendUdp(u, cmd, host, port)
+            switch u.kind
+                case 'udpport'
+                    write(u.h, uint8(cmd), 'uint8', host, port);
+                case 'java'
+                    b = int8(cmd);
+                    u.h.send(java.net.DatagramPacket(b, numel(b), java.net.InetAddress.getByName(host), port));
+                case 'nc'
+                    [st,out] = system(sprintf('printf ''%%s'' ''%s'' | nc -u -w0 %s %d', ...
+                        strrep(cmd,'''',''), host, port));
+                    if st ~= 0, error('WozEngine:udp','nc failed: %s', strtrim(out)); end
+            end
+        end
+
         function s = numStr(x, fmt)
             if nargin < 2, fmt = '%d'; end
             if isempty(x) || isnan(x), s = ''; else, s = sprintf(fmt, x); end

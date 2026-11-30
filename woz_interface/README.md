@@ -26,6 +26,7 @@ App Designer `.mlapp`).
   - [The three modes](#the-three-modes)
   - [Starting and stopping the fake UE5](#starting-and-stopping-the-fake-ue5)
   - [Port 7000 on macOS](#port-7000-on-macos)
+- [MatStreamer mode (school runtime)](#matstreamer-mode-school-runtime)
 - [Options (both interfaces)](#options-both-interfaces)
 - [Other commands](#other-commands)
 - [Dialogue diagram (source and differences)](#dialogue-diagram-source-and-differences)
@@ -45,6 +46,7 @@ App Designer `.mlapp`).
 | `dialogueTree.m` | Dialogue tree: states, customer intents, waiter clip IDs and texts. Edit this to change the dialogue |
 | `exportClipList.m` | Exports the recording script (all waiter clips) to `clip_list.csv` |
 | `ue5Simulator.m` / `ue5_simulator.py` | Fake UE5 endpoint for testing without Unreal |
+| `matStreamerMock.m` / `matstreamer_mock.py` | Fake `mat_streamer` (OSC over UDP 9001 + HTTP 9090) for testing [MatStreamer mode](#matstreamer-mode-school-runtime) |
 | `audio/` | Waiter recordings, one file per clip: `audio/<clip_id>.wav` |
 | `logs/` | Session logs (CSV), one file per session |
 
@@ -233,6 +235,45 @@ connection fails on your machine, use another port (`ue5Simulator('start',7001)`
 The UE5 status in the GUI shows what actually happened: green = UE5 answered, orange =
 connected but no reply yet, red = not connected. Note that the simulator also shows
 green, so green alone does not prove that the real UE5 is connected.
+
+## MatStreamer mode (school runtime)
+
+The school's `mat_streamer` (MATLAB) streams pre-recorded face/body animation to the Unreal avatar.
+It listens for OSC commands on UDP 9001 and reports its state over HTTP on 9090. It sends **no sound**
+and sends **nothing back** over UDP. In this mode the waiter's voice is therefore played by MATLAB
+(`audio/*.wav`) and the gestures become `/play` commands.
+
+```matlab
+matStreamerMock('start')                                   % fake mat_streamer (skip if the real one runs)
+runWizardOfOzGUI('Backend','matstreamer')                  % or WoZControl('Backend','matstreamer')
+runWizardOfOzGUI('Backend','matstreamer','Character','Taro','TalkFace','Talk', ...
+                 'GestureMapFile','gestures.json')
+matStreamerMock('stop')
+```
+
+| What the operator does | Command sent to `MSHost:MSPort` |
+|---|---|
+| Gesture button / key | `/play,<Character>,body,<file_id>,0,0,0` |
+| Back to idle | `/stop,<Character>,body` |
+| Waiter speaks (only if `TalkFace` is set) | `/play,<Character>,face,<TalkFace>,0,0,1` (looped), `/stop,<Character>,face` when the last clip ends |
+| Stop button | `/stop,<Character>` |
+
+- Commands are sent as plain comma-separated text, which `mat_streamer` accepts (see its API detail page).
+- Gesture to `file_id` mapping: by default `file_id` = gesture name (e.g. `nod`, `wave`) on channel `body`.
+  The real names are the `.mat` files in `data/body` and `data/face` of `mat_streamer`; put them in a JSON file:
+  ```json
+  {"nod":{"channel":"body","file_id":"M_Nod"}, "idle":{"channel":"body","file_id":""}}
+  ```
+  An empty `file_id` means "stop that channel". Gestures not in the file keep the default.
+- The status line shows `MatStreamer: ready` when `GET /state` reports `oscConnected` and `preloadComplete`.
+  The log records `ms_connect`, `ms_state`, `gesture` (with the exact command) and `ms_unknown_asset` when a
+  `file_id` is not in `/state`.
+- UDP sender: `udpport` (Instrument Control Toolbox) if present, otherwise a Java socket, otherwise `nc` (macOS/Linux).
+- Options: `Backend` (`'tcp'` default or `'matstreamer'`), `MSHost`, `MSPort` (9001), `MSHttpPort` (9090),
+  `Character`, `TalkFace`, `GestureMapFile`, `Echo` (default `true`: every command is also printed in the Command Window as `[OSC -> host:port]  /play,...`). In this mode `UE5Port` and `AudioOutput` are ignored.
+- The fake runs only on ports 9001/9090: never start it while the real `mat_streamer` is running.
+- Not yet checked against the real `mat_streamer`: character name, asset names, whether a looping face
+  asset suits speech, and whether lip movement should instead come from the audio.
 
 ## Options (both interfaces)
 
