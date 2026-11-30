@@ -31,7 +31,12 @@ classdef WozGuiController < handle
         StateTitleLabel
         NoteEditField
         PanelControls
-        PanelMsLog              % "MatStreamer log" panel (only with Backend 'matstreamer')
+        PanelHist               % "Path so far" panel in Panel 1
+        HistTree                % nested steps taken so far (click one to go back)
+        PanelSide               % Panel 4: tabs "Dialogue tree" (+ "MatStreamer log")
+        SideTabs
+        TreeFull                % the whole dialogue tree
+        StateNodes              % containers.Map state name -> node in TreeFull
         MsLogArea
         MsLines = {}            % mat_streamer log lines shown (newest first)
         MsTimer = []            % polls GET /logs once a second
@@ -67,8 +72,8 @@ classdef WozGuiController < handle
             obj.MsMode = strcmp(obj.Cfg.Backend, 'matstreamer');
             fig.AutoResizeChildren = 'off';
             fig.Resize = 'on';
-            fig.Position(4) = fig.Position(4) + 150;          % room for Panel 3
-            if obj.MsMode, fig.Position(3) = fig.Position(3) + 330; end   % third column: MatStreamer log
+            fig.Position(4) = fig.Position(4) + 300;          % room for Panel 3 and the path tree
+            fig.Position(3) = fig.Position(3) + 380;          % third column: Panel 4
             obj.LblCurrent    = findobj(a.Panel1Dialogue,   'Type','uilabel', 'Text','Current dialogue');
             obj.LblExperiment = findobj(a.Panel2Experiment, 'Type','uilabel', 'Text','Experiment controls');
             obj.LblLog        = findobj(a.Panel2Experiment, 'Type','uilabel', 'Text','Dialogue log');
@@ -87,6 +92,9 @@ classdef WozGuiController < handle
                 pool(k).ButtonPushedFcn = @(~,~) obj.choose(k);
             end
             obj.ResponseButtons = pool;
+            obj.PanelHist = uipanel(a.Panel1Dialogue, 'Title','Path so far (click a step to go back)', 'FontSize',12);
+            obj.HistTree = uitree(obj.PanelHist);
+            obj.HistTree.SelectionChangedFcn = @(~,evt) obj.onHistClick(evt);
 
             % Panel 2: status labels, log, note field
             a.DialoguelogTextArea.Editable = 'off';
@@ -111,17 +119,25 @@ classdef WozGuiController < handle
             end
             obj.ControlButtons = btn;
 
-            % Panel 4: mat_streamer's own log (MatStreamer mode only)
+            % Panel 4: the whole dialogue tree (+ mat_streamer's own log in MatStreamer mode)
+            ttl = 'Panel 4 - Dialogue tree';
+            if obj.MsMode, ttl = 'Panel 4 - Dialogue tree / MatStreamer log'; end
+            obj.PanelSide = uipanel(fig, 'Title',ttl, 'FontSize',16);
+            obj.SideTabs = uitabgroup(obj.PanelSide);
+            tabTree = uitab(obj.SideTabs, 'Title','Dialogue tree');
+            obj.TreeFull = uitree(tabTree);
+            obj.buildFullTree();
+            tabs = tabTree;
             if obj.MsMode
-                obj.PanelMsLog = uipanel(fig, 'Title','MatStreamer log', 'FontSize',16);
-                obj.MsLogArea = uitextarea(obj.PanelMsLog, 'Editable','off', 'FontSize',11, ...
+                tabMs = uitab(obj.SideTabs, 'Title','MatStreamer log');
+                obj.MsLogArea = uitextarea(tabMs, 'Editable','off', 'FontSize',11, ...
                     'Value',{'Shows the log of mat_streamer (GET /logs)'});
+                tabs(2) = tabMs;
             end
 
             % relayout() positions everything itself: stop the panels from also rescaling their children
-            allPanels = [a.Panel1Dialogue, a.Panel2Experiment, a.CustomerWaiterresponsePanel, obj.PanelControls];
-            if obj.MsMode, allPanels(end+1) = obj.PanelMsLog; end
-            set(allPanels, 'AutoResizeChildren', 'off');
+            set([a.Panel1Dialogue, a.Panel2Experiment, a.CustomerWaiterresponsePanel, obj.PanelControls, ...
+                 obj.PanelHist, obj.PanelSide, tabs], 'AutoResizeChildren', 'off');
             fig.SizeChangedFcn = @(~,~) obj.relayout();
             obj.relayout();
         end
@@ -133,15 +149,14 @@ classdef WozGuiController < handle
             if ~isvalid(fig), return; end
             W = max(fig.Position(3), 560);  H = max(fig.Position(4), 520);
             m = 11; gap = 12; p3h = 142; top = 52;
-            ncol = 2 + obj.MsMode;
+            ncol = 3;
             pw = floor((W - 2*m - (ncol-1)*gap) / ncol);
             py = p3h + 15;  ph = H - py - top;
             cw = pw - 21;   ih = ph - 30;                      % usable width / height inside a panel
 
             a.WizardofOzControllerLabel.Position = [max((W-277)/2,0) H-46 277 32];
             obj.PanelControls.Position = [m 7 W-2*m p3h];
-            panels = {a.Panel1Dialogue, a.Panel2Experiment};
-            if obj.MsMode, panels{3} = obj.PanelMsLog; end
+            panels = {a.Panel1Dialogue, a.Panel2Experiment, obj.PanelSide};
             for i = 1:ncol
                 panels{i}.Position = [m + (i-1)*(pw+gap), py, pw, ph];
             end
@@ -150,8 +165,12 @@ classdef WozGuiController < handle
             obj.LblCurrent.Position = [11 ih-23 cw 23];
             a.CurrentdialogueTextArea.Position = [10 ih-85 cw 62];
             obj.StateTitleLabel.Position = [10 ih-128 cw 40];
+            rem = max(ih-146, 170);                            % height left for the two lower panels
+            hh = min(max(round(rem*0.42), 90), rem-70);        % path tree
+            obj.PanelHist.Position = [10 16 cw hh];
+            obj.HistTree.Position = [5 5 max(cw-10,40) max(hh-35,20)];
             rp = a.CustomerWaiterresponsePanel;
-            rp.Position = [10 16 cw max(ih-146,60)];
+            rp.Position = [10 16+hh+6 cw rem-hh-6];
             rih = rp.Position(4) - 28;                         % inside the response panel
             bh = min(max(floor(rih/8.5), 16), 34);
             for k = 1:8
@@ -175,9 +194,11 @@ classdef WozGuiController < handle
                 obj.ControlButtons(i).Position = [10 + (col-1)*(bw+10), row, bw, 28];
             end
 
-            % Panel 4
+            % Panel 4: tab group with the tree (and the MatStreamer log)
+            obj.SideTabs.Position = [5 5 cw+10 max(ih,60)];
+            obj.TreeFull.Position = [5 5 max(cw-10,40) max(ih-45,40)];
             if obj.MsMode
-                obj.MsLogArea.Position = [10 10 cw max(ih-20,40)];
+                obj.MsLogArea.Position = [5 5 max(cw-10,40) max(ih-45,40)];
             end
         end
 
@@ -197,6 +218,7 @@ classdef WozGuiController < handle
             else
                 a.OSCNotconnectedLabel.Text = sprintf('UE5: not connected  %s:%d', obj.Cfg.UE5Host, obj.Cfg.UE5Port);
             end
+            delete(obj.HistTree.Children);
             obj.setControlsEnabled(false);
         end
 
@@ -273,6 +295,8 @@ classdef WozGuiController < handle
             obj.App.CurrentstateGreetingLabel.Text = sprintf('State: %s | dish: %s | drink: %s', ...
                 eng.state, WozGuiController.dash(eng.dish), WozGuiController.dash(eng.drink));
             obj.StateTitleLabel.Text = S.title;
+            obj.refreshHistory();
+            obj.markCurrentState();
             O = eng.waiterOptions();
             for k = 1:numel(obj.ResponseButtons)
                 if k <= numel(O)
@@ -283,6 +307,61 @@ classdef WozGuiController < handle
                     obj.ResponseButtons(k).Visible = 'off';
                 end
             end
+        end
+
+        % ----- path so far (file-explorer style: every step nested in the previous one) -----
+        function refreshHistory(obj)
+            eng = obj.Engine;
+            tr = eng.trail;
+            delete(obj.HistTree.Children);
+            parent = obj.HistTree;  nodes = matlab.ui.container.TreeNode.empty;
+            for i = 1:numel(tr)
+                txt = WozGuiController.firstText(eng.T, tr(i).clips);
+                if numel(txt) > 44, txt = [txt(1:43) '…']; end
+                n = uitreenode(parent, 'Text', sprintf('%d  %s', i, txt), 'NodeData', i);
+                nodes(end+1) = n; parent = n; %#ok<AGROW>
+            end
+            for i = 1:numel(nodes)-1, expand(nodes(i)); end
+            obj.HistTree.SelectedNodes = nodes(end);
+            try, scroll(obj.HistTree, nodes(end)); catch, end %#ok<NOCOMMA>
+        end
+
+        function onHistClick(obj, evt)
+            if isempty(obj.Engine) || isempty(evt.SelectedNodes), return; end
+            i = evt.SelectedNodes(1).NodeData;
+            if i < numel(obj.Engine.trail), obj.Engine.jumpTo(i); end
+        end
+
+        % ----- Panel 4: the whole dialogue tree, depth first; a state that appeared before is a link -----
+        function buildFullTree(obj)
+            T = dialogueTree();
+            obj.StateNodes = containers.Map();
+            root = obj.addStateNode(obj.TreeFull, T, T.start);
+            expand(root);
+        end
+
+        function n = addStateNode(obj, parent, T, name)
+            S = T.states.(name);
+            n = uitreenode(parent, 'Text', sprintf('%s  -  %s', name, S.title), 'NodeData', name);
+            obj.StateNodes(name) = n;
+            for k = 1:numel(S.intents)
+                it = S.intents(k);
+                r = uitreenode(n, 'Text', WozGuiController.replyText(T, it));
+                if isKey(obj.StateNodes, it.next)
+                    uitreenode(r, 'Text', ['↪ ' it.next ' (see above)']);
+                else
+                    obj.addStateNode(r, T, it.next);
+                end
+            end
+        end
+
+        function markCurrentState(obj)
+            if isempty(obj.StateNodes) || ~isKey(obj.StateNodes, obj.Engine.state), return; end
+            n = obj.StateNodes(obj.Engine.state);
+            p = n.Parent;
+            while isa(p, 'matlab.ui.container.TreeNode'), expand(p); p = p.Parent; end
+            obj.TreeFull.SelectedNodes = n;
+            try, scroll(obj.TreeFull, n); catch, end %#ok<NOCOMMA>
         end
 
         function onEngineSaying(obj, txt)
@@ -329,6 +408,25 @@ classdef WozGuiController < handle
                 eng.OnLog = @(~) [];    eng.OnLink = @(~) [];
                 eng.close();
             end
+        end
+
+        function t = firstText(T, clips)
+            % text of the first clip (and "…" if more follow)
+            t = clips{1};
+            if isKey(T.clips, t), t = T.clips(t); end
+            if numel(clips) > 1, t = [t ' …']; end
+        end
+
+        function s = replyText(T, it)
+            % "(customer intent)  waiter line  [slot]" for the dialogue tree
+            if strcmp(it.play{1}, '$CONFIRM')
+                txt = 'So that''s <dish> and <drink>. Is that correct?';
+            else
+                txt = WozGuiController.firstText(T, it.play);
+            end
+            note = '';
+            if numel(it.set) >= 2 && ~strcmp(it.play{1}, '$CONFIRM'), note = ['  [' strrep(it.set{end},'_',' ') ']']; end
+            s = sprintf('(%s)  %s%s', it.label, txt, note);
         end
 
         function s = optionText(k, o)

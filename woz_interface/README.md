@@ -132,6 +132,20 @@ disabled. Press **Start Experiment**, enter the participant ID, and the waiter a
 The window can be resized with the mouse: all panels, buttons and logs follow the window size (the
 waiter response buttons get smaller in a small window).
 
+**Path so far (Panel 1, below the waiter responses).** Every step of the conversation is listed like a
+file explorer, each step nested in the previous one: `1 Are you ready to order?` > `2 Great! What would you
+like to order?` > `3 Would you like anything to drink? …` > … The newest step is selected. Click an
+earlier step to go back to it: the dialogue returns to that state, the later steps disappear and the waiter
+response buttons show the options of that state. Nothing is played, so the participant hears nothing; press
+**Replay (R)** to let the avatar say that step's line again. The log records `jump  back to step N`.
+(Undo goes back one step, this goes back any number of steps.)
+
+**Panel 4 – Dialogue tree (right column).** The whole dialogue from `dialogueTree.m` as a fold/unfold tree:
+state > `(customer intent) waiter line [slot]` > next state > … A state that already appeared further up is
+shown as `↪ STATE (see above)` instead of being repeated. The current state is highlighted and unfolded
+automatically. It is read-only (clicking does not change the dialogue). In MatStreamer mode this panel has a
+second tab, *MatStreamer log*. Make the window wider to read long lines, or scroll sideways.
+
 
 Click the intent buttons, or use the keyboard (same shortcuts as Interface A, see
 [A2](#a2-using-the-gui)): `1`–`9` intents, `F` fallback, `R` replay, `S` stop,
@@ -275,11 +289,11 @@ matStreamerMock('stop')
 - UDP sender: `udpport` (Instrument Control Toolbox) if present, otherwise a Java socket, otherwise `nc` (macOS/Linux).
 - Options: `Backend` (`'tcp'` default or `'matstreamer'`), `MSHost`, `MSPort` (9001), `MSHttpPort` (9090),
   `Character`, `TalkFace`, `GestureMapFile`, `Echo` (default `true`: every command is also printed in the Command Window as `[OSC -> host:port]  /play,...`). In this mode `UE5Port` and `AudioOutput` are ignored.
-- **MatStreamer log panel**: in this mode the window gets a third column that shows `mat_streamer`'s own log
+- **MatStreamer log**: in this mode Panel 4 gets a second tab that shows `mat_streamer`'s own log
   (polled from `GET /logs?since=<ms>` once a second, newest line on top), e.g.
   `16:52:33 [PlaybackManager] Started session: Taro/body -> wave (120 frames)`. `WARN`/`ERROR`/`DEBUG` lines get
   their level in front. If `/logs` does not answer, it says so once and retries every few seconds.
-  This panel exists only in the `.mlapp` interface (`runWizardOfOzGUI`).
+  This log is a tab of Panel 4 and exists only in the `.mlapp` interface (`runWizardOfOzGUI`).
 - The fake runs only on ports 9001/9090: never start it while the real `mat_streamer` is running.
 - Not yet checked against the real `mat_streamer`: character name, asset names, whether a looping face
   asset suits speech, and whether lip movement should instead come from the audio.

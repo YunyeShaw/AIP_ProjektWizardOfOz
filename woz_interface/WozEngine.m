@@ -27,6 +27,7 @@ classdef WozEngine < handle
         lastClips = {}
         logFile = ''
         ueOK   = false       % true once UE5 has answered
+        trail                % path so far: struct array state,dish,drink,clips,customer (1 = first question)
     end
 
     properties (Access = public)
@@ -129,6 +130,7 @@ classdef WozEngine < handle
             obj.T = dialogueTree();
             obj.G = WozEngine.gestureList();
             obj.state = obj.T.start;
+            obj.trail = obj.firstStep();
             obj.t0 = tic;
             obj.pending = struct('seq',{},'clip',{},'tSent',{});   % play commands awaiting "done"
 
@@ -277,6 +279,8 @@ classdef WozEngine < handle
             end
             clips = obj.resolveClips(it.play);
             obj.state = it.next;
+            obj.trail(end+1) = struct('state',obj.state,'dish',obj.dish,'drink',obj.drink, ...
+                'clips',{clips},'customer',it.label);
             obj.logEvent(prev,'intent',it.label,clips);
             obj.playClips(clips,'play');
             obj.OnState(obj);
@@ -292,14 +296,31 @@ classdef WozEngine < handle
             h = obj.history{end}; obj.history(end) = [];
             obj.stopAudio(false);
             obj.state = h.state; obj.dish = h.dish; obj.drink = h.drink;
+            obj.trail(end) = [];
+            obj.lastClips = obj.trail(end).clips;
             obj.logEvent(obj.state,'undo','',{});
             obj.OnState(obj);
         end
 
         function restart(obj)
             obj.state = obj.T.start; obj.dish = ''; obj.drink = ''; obj.history = {};
+            obj.trail = obj.firstStep();
             obj.logEvent(obj.state,'start_dialogue','',obj.T.startClips);
             obj.playClips(obj.T.startClips,'play');
+            obj.OnState(obj);
+        end
+
+        function jumpTo(obj, i)
+            %JUMPTO Go back to step i of the trail (1 = the first question). Nothing is played:
+            %   press Replay to let the avatar say that line again.
+            if i < 1 || i >= numel(obj.trail), return; end
+            obj.stopAudio(false);
+            e = obj.trail(i);
+            obj.trail = obj.trail(1:i);
+            obj.history = obj.history(1:i-1);
+            obj.state = e.state; obj.dish = e.dish; obj.drink = e.drink;
+            obj.lastClips = e.clips;
+            obj.logEvent(obj.state,'jump',sprintf('back to step %d',i),e.clips);
             obj.OnState(obj);
         end
 
@@ -365,6 +386,10 @@ classdef WozEngine < handle
         function doPing(obj)
             sq = obj.sendUE5(struct('event','ping'));
             obj.pending(end+1) = struct('seq',sq,'clip','__ping__','tSent',toc(obj.t0));
+        end
+
+        function e = firstStep(obj)
+            e = struct('state',obj.T.start,'dish','','drink','','clips',{obj.T.startClips},'customer','');
         end
 
         function clips = resolveClips(obj, play, dish, drink)
