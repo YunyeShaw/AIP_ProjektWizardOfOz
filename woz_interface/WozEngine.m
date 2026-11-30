@@ -54,6 +54,9 @@ classdef WozEngine < handle
         msHttpOK = false        % last GET /state answered
         msAssets = {}           % file_ids reported by /state (empty = unknown)
         gmap                    % gesture name -> struct(channel,file_id)
+        msLogSince = 0          % newest mat_streamer log timestamp (ms) already shown
+        msLogSkip  = 0          % polls to skip after a failed GET /logs (avoids UI stalls)
+        msLogWarned = false
     end
 
     methods (Static)
@@ -177,6 +180,32 @@ classdef WozEngine < handle
         function s = title(obj),   s = obj.T.states.(obj.state).title; end
         function I = intents(obj), I = obj.T.states.(obj.state).intents; end
 
+        function O = waiterOptions(obj)
+            %WAITEROPTIONS What the avatar would say for each button of the current state.
+            %   Fields: full (all clip texts), first (first clip text), more (number of further clips),
+            %   note (slot the choice sets, e.g. 'salmon'), customer (customer intent behind it),
+            %   next (next state), clips (clip IDs).
+            S = obj.T.states.(obj.state);
+            O = struct('full',{},'first',{},'more',{},'note',{},'customer',{},'next',{},'clips',{});
+            for k = 1:numel(S.intents)
+                it = S.intents(k);
+                dish = obj.dish; drink = obj.drink; note = '';
+                for s = 1:2:numel(it.set)
+                    if strcmp(it.set{s},'dish'), dish = it.set{s+1}; else, drink = it.set{s+1}; end
+                    note = strrep(it.set{s+1},'_',' ');
+                end
+                clips = obj.resolveClips(it.play, dish, drink);
+                txt = cell(size(clips));
+                for q = 1:numel(clips)
+                    txt{q} = clips{q};
+                    if isKey(obj.T.clips,clips{q}), txt{q} = obj.T.clips(clips{q}); end
+                end
+                if any(strcmp(it.play,'$CONFIRM')), note = ''; end   % the confirmation text names the slots
+                O(end+1) = struct('full',strjoin(txt,' '),'first',txt{1},'more',numel(txt)-1, ...
+                    'note',note,'customer',it.label,'next',it.next,'clips',{clips}); %#ok<AGROW>
+            end
+        end
+
         function [txt, rgb] = linkStatus(obj)
             c = obj.cfg;
             if obj.msMode
@@ -200,6 +229,39 @@ classdef WozEngine < handle
             else
                 txt = sprintf('UE5: no reply  %s:%d  (audio: %s)',c.UE5Host,c.UE5Port,c.AudioOutput);
                 rgb = [.85 .45 0];
+            end
+        end
+
+        function lines = pollMsLogs(obj)
+            %POLLMSLOGS New lines of mat_streamer's own log (GET /logs?since=<ms>), oldest first.
+            %   Format: "HH:mm:ss [Module] message". Returns {} when nothing new or no reply.
+            lines = {};
+            if ~obj.msMode || obj.closed, return; end
+            if obj.msLogSkip > 0, obj.msLogSkip = obj.msLogSkip - 1; return; end
+            c = obj.cfg;
+            try
+                url = sprintf('http://%s:%d/logs?since=%.0f', c.MSHost, c.MSHttpPort, obj.msLogSince);
+                s = webread(url, weboptions('Timeout',0.5,'ContentType','json'));
+            catch
+                obj.msLogSkip = 4;                       % try again in a few polls
+                if ~obj.msLogWarned
+                    obj.msLogWarned = true;
+                    lines = {sprintf('%s [WozEngine] no reply from http://%s:%d/logs', ...
+                        char(datetime('now','Format','HH:mm:ss')), c.MSHost, c.MSHttpPort)};
+                end
+                return
+            end
+            obj.msLogWarned = false;
+            if ~isfield(s,'logs') || isempty(s.logs), return; end
+            L = s.logs;
+            if iscell(L), L = [L{:}]; end
+            lines = cell(1,numel(L));
+            for i = 1:numel(L)
+                e = L(i);
+                t = datetime(e.timestamp/1000, 'ConvertFrom','posixtime', 'TimeZone','local', 'Format','HH:mm:ss');
+                lvl = ''; if isfield(e,'level') && ~strcmpi(e.level,'INFO'), lvl = [upper(e.level) ' ']; end
+                lines{i} = sprintf('%s %s[%s] %s', char(t), lvl, e.module, e.message);
+                obj.msLogSince = max(obj.msLogSince, e.timestamp);
             end
         end
 
@@ -305,12 +367,13 @@ classdef WozEngine < handle
             obj.pending(end+1) = struct('seq',sq,'clip','__ping__','tSent',toc(obj.t0));
         end
 
-        function clips = resolveClips(obj, play)
+        function clips = resolveClips(obj, play, dish, drink)
+            if nargin < 3, dish = obj.dish; drink = obj.drink; end
             clips = play;
             for q = 1:numel(clips)
                 if strcmp(clips{q},'$CONFIRM')
-                    d = obj.dish; if isempty(d), d = 'pasta'; end
-                    dr = obj.drink; if isempty(dr), dr = 'none'; end
+                    d = dish; if isempty(d), d = 'pasta'; end
+                    dr = drink; if isempty(dr), dr = 'none'; end
                     clips{q} = sprintf('C_%s_%s', d, dr);
                 end
             end

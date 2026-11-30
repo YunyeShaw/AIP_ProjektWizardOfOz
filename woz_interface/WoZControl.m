@@ -54,7 +54,7 @@ lblTitle = uilabel(left,'FontSize',14,'WordWrap','on');
 pnlSay = uipanel(left,'Title','Waiter is saying');
 lblSay = uilabel(uigridlayout(pnlSay,[1 1]),'FontSize',14,'WordWrap','on','FontColor',[0 0.35 0.7],'Text','-');
 
-pnlIntents = uipanel(left,'Title','Customer intent (click what the participant said)');
+pnlIntents = uipanel(left,'Title','Waiter response (click what the avatar should say)');
 gridIntents = uigridlayout(pnlIntents,[4 3]);
 
 pnlG = uipanel(left,'Title','Avatar gesture / expression (no speech)');
@@ -98,9 +98,13 @@ app.fig = fig; app.tree = eng.T; app.logFile = eng.logFile; app.cfg = cfg; app.e
         delete(gridIntents.Children);
         n = numel(S.intents);
         gridIntents.RowHeight = repmat({'1x'},1,max(1,ceil(n/3)));
+        O = eng.waiterOptions();
         for ii = 1:n
-            uibutton(gridIntents,'Text',sprintf('%d  %s',ii,S.intents(ii).label), ...
-                'FontSize',14,'WordWrap','on', ...
+            txt = O(ii).full;
+            if ~isempty(O(ii).note), txt = sprintf('%s  [%s]', txt, O(ii).note); end
+            uibutton(gridIntents,'Text',sprintf('%d  %s',ii,txt), ...
+                'FontSize',13,'WordWrap','on', ...
+                'Tooltip',sprintf('customer: %s -> %s',O(ii).customer,O(ii).next), ...
                 'ButtonPushedFcn',@(~,~)eng.choose(ii));
         end
     end

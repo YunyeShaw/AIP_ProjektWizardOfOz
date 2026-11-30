@@ -92,7 +92,7 @@ the waiter asks "Are you ready to order?".
 
 | Key | Action |
 |---|---|
-| `1`–`9` | Customer intent buttons (what the participant said) |
+| `1`–`9` | Waiter response buttons (what the avatar will say) |
 | `F` | Fallback: "Sorry, could you choose from our menu?" |
 | `R` / `S` | Replay last line / stop |
 | `Backspace` | Undo last step |
@@ -123,11 +123,15 @@ disabled. Press **Start Experiment**, enter the participant ID, and the waiter a
 
 | Area | Content |
 |---|---|
-| **Panel 1 – Dialogue** | *Current dialogue*: clip ID and text of the line the waiter is saying. Below it a short description of the current state. *Customer/Waiter response*: the customer intents of the current state, numbered 1–n (up to 8 buttons; only the ones needed are shown) |
+| **Panel 1 – Dialogue** | *Current dialogue*: clip ID and text of the line the waiter is saying. Below it a short description of the current state. *Waiter response*: the lines the avatar can say in the current state, numbered 1–n (up to 8 buttons; only the ones needed are shown). A long line is shortened, `...` means more clips follow, `[salmon]` is the choice that is recorded. Hover for the full text and the customer intent behind it |
 | **Panel 2 – Experiment** | *Experiment controls*: current state, dish and drink, UE5 status (grey: off, red: not connected, orange: no reply, green: connected), **Start Experiment**, **Reset**. *Dialogue log*: every logged action, newest first. Note field below the log |
 | **Panel 3 – Controls** | **Fallback**, **Replay**, **Stop**, **Undo**, and the eight avatar gesture buttons |
 
 ### B3. Using the GUI
+
+The window can be resized with the mouse: all panels, buttons and logs follow the window size (the
+waiter response buttons get smaller in a small window).
+
 
 Click the intent buttons, or use the keyboard (same shortcuts as Interface A, see
 [A2](#a2-using-the-gui)): `1`–`9` intents, `F` fallback, `R` replay, `S` stop,
@@ -271,6 +275,11 @@ matStreamerMock('stop')
 - UDP sender: `udpport` (Instrument Control Toolbox) if present, otherwise a Java socket, otherwise `nc` (macOS/Linux).
 - Options: `Backend` (`'tcp'` default or `'matstreamer'`), `MSHost`, `MSPort` (9001), `MSHttpPort` (9090),
   `Character`, `TalkFace`, `GestureMapFile`, `Echo` (default `true`: every command is also printed in the Command Window as `[OSC -> host:port]  /play,...`). In this mode `UE5Port` and `AudioOutput` are ignored.
+- **MatStreamer log panel**: in this mode the window gets a third column that shows `mat_streamer`'s own log
+  (polled from `GET /logs?since=<ms>` once a second, newest line on top), e.g.
+  `16:52:33 [PlaybackManager] Started session: Taro/body -> wave (120 frames)`. `WARN`/`ERROR`/`DEBUG` lines get
+  their level in front. If `/logs` does not answer, it says so once and retries every few seconds.
+  This panel exists only in the `.mlapp` interface (`runWizardOfOzGUI`).
 - The fake runs only on ports 9001/9090: never start it while the real `mat_streamer` is running.
 - Not yet checked against the real `mat_streamer`: character name, asset names, whether a looping face
   asset suits speech, and whether lip movement should instead come from the audio.
